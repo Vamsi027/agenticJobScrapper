@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
+import { extractText, parseResume } from "./resume_parser.js";
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 const $ = (id) => document.getElementById(id);
@@ -190,21 +191,22 @@ $("upload-form").addEventListener("submit", async (e) => {
   const btn = $("upload-btn");
   btn.disabled = true;
   try {
-    $("upload-msg").textContent = "Uploading…";
-    const path = `${state.user.id}/resume.${ext}`;
-    const { error: upError } = await supabase.storage.from("resumes").upload(path, file, {
-      upsert: true,
-      contentType: ext === "pdf" ? "application/pdf" : "text/plain",
-    });
-    if (upError) throw new Error(upError.message);
-
-    $("upload-msg").textContent = "Reading your resume… this can take up to a minute.";
-    const { data, error } = await supabase.functions.invoke("parse-resume", { body: { path } });
-    if (error) {
-      const detail = await error.context?.json?.().catch(() => null);
-      throw new Error(detail?.error || error.message);
+    // Parsed here in the browser; only the resulting profile is saved.
+    $("upload-msg").textContent = "Reading your resume…";
+    const text = (await extractText(file)).trim();
+    if (text.length < 50) {
+      throw new Error("Couldn't find text in that file. If it's a scanned PDF, try a text-based PDF or .txt.");
     }
-    state.applicant = data.applicant;
+    const profile = parseResume(text);
+
+    $("upload-msg").textContent = "Saving your profile…";
+    const { data, error } = await supabase.rpc("save_my_profile", { profile });
+    if (error) {
+      throw new Error(/save_my_profile/.test(error.message)
+        ? "The database isn't set up for this yet (save_my_profile is missing)."
+        : error.message);
+    }
+    state.applicant = data;
     $("upload-form").reset();
     $("drop-label").textContent = "Drop your resume here or browse";
     await showMatches();

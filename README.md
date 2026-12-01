@@ -8,8 +8,8 @@ A daily scraper collects job postings from many job sites into Supabase, unfilte
                  daily (GitHub Actions)                              in the browser (GitHub Pages)
 ┌───────────────────────────────────────────────────┐     ┌──────────────────────────────────────────────┐
 │ applicants' target roles + cities -> search queries│     │ sign in (password/guest) -> upload resume    │
-│ fetch all sources -> clean + dedupe                │     │   -> parse-resume Edge Function (Claude)     │
-│   -> upsert into job_postings (no filtering)       │     │   -> applicant row                           │
+│ fetch all sources -> clean + dedupe                │     │   -> parsed in the browser (no AI, no upload)│
+│   -> upsert into job_postings (no filtering)       │     │   -> save_my_profile() -> applicant row      │
 └───────────────────────────────────────────────────┘     │ match_jobs() ranks job_postings for the user │
                          │                                 └──────────────────────────────────────────────┘
                          └──────────────── Supabase (Postgres + Auth + Storage) ─────┘
@@ -20,11 +20,10 @@ A daily scraper collects job postings from many job sites into Supabase, unfilte
 | Object | What it holds | Who can access it |
 |---|---|---|
 | `job_postings` | Every scraped posting: title, company, location, remote, salary, url, full description, posted date, years required, source, first/last seen | Everyone can read; only the scraper (secret key) writes |
-| `applicant` | One row per user: name, headline, years of experience, target roles, locations, remote preference, weighted skills, title words, max years a job may ask for, min score, resume path | Each user reads/edits only their own row; rows are created by the Edge Function |
+| `applicant` | One row per user: name, headline, years of experience, target roles, locations, remote preference, weighted skills, title words, max years a job may ask for, min score | Each user reads/edits only their own row; rows are created by `save_my_profile()` |
 | `match_jobs(p_max_days, p_include_ineligible, p_limit)` | Scores postings for the signed-in user: sum of matched skill weights, and the reasons a job doesn't fit (title, seniority, years, score, location) | Signed-in users |
 | `ingest_jobs(jobs)` | Upsert used by the scraper; returns which postings are new | Scraper only |
-| `resumes` bucket | Uploaded resumes, `resumes/<user id>/resume.pdf` | Each user only their own folder |
-| `parse-resume` Edge Function | Sends the resume to Claude (`claude-opus-5-5`, structured output) and saves the profile | Signed-in users |
+| `save_my_profile(profile)` | Saves the profile the browser parsed from a resume; user id and email come from the session, values are clamped | Signed-in users |
 
 Schema and policies: [supabase/migrations/](supabase/migrations/). The first applicant (the profile that used to live in `config/config.json`) is seeded with an email address and attaches to that account on its first sign-in.
 
@@ -62,16 +61,11 @@ Seniority isn't filtered: senior and lead roles show up when they match. Skills 
 ### 1. Supabase
 
 1. Apply the migrations in [supabase/migrations/](supabase/migrations/), in filename order: SQL editor, or `supabase db push` with the Supabase CLI.
-2. Deploy the Edge Function and give it a Claude API key:
-   ```sh
-   supabase functions deploy parse-resume --no-verify-jwt   # the function verifies the user itself
-   supabase secrets set ANTHROPIC_API_KEY=sk-ant-...
-   ```
-3. **Authentication -> Sign In / Providers**:
+2. **Authentication -> Sign In / Providers**:
    - **Email**: keep enabled and turn **off** "Confirm email". Users sign up and sign in with email + password, and no email is sent (Supabase's built-in sender allows only a few emails per hour).
    - **Allow anonymous sign-ins**: turn **on** for "Continue as guest". A guest profile lives in that browser only; signing out loses it.
    - To require email confirmation or offer password resets later, set up custom SMTP first (**Authentication -> Emails**).
-4. **Authentication -> URL Configuration**: Site URL = the GitHub Pages URL (used in any emails Supabase sends).
+3. **Authentication -> URL Configuration**: Site URL = the GitHub Pages URL (used in any emails Supabase sends).
 
 ### 2. Scraper keys
 
@@ -108,7 +102,7 @@ The UI's Supabase URL and publishable key are in [jobscraper/static/config.js](j
 - [.github/workflows/pages.yml](.github/workflows/pages.yml) publishes `jobscraper/static` to GitHub Pages when it changes (**Settings -> Pages -> Source: GitHub Actions**).
 - GitHub pauses scheduled workflows after 60 days without repository activity. The scraper no longer commits data, so re-enable the workflow if that happens.
 
-**Privacy:** resumes and profiles are private to each user (row-level security and storage policies). Job postings are public. Resumes are sent to the Claude API for parsing.
+**Privacy:** resumes and profiles are private to each user (row-level security and storage policies). Job postings are public. Resumes are parsed in the user's browser ([resume_parser.js](jobscraper/static/resume_parser.js): PDF text via pdf.js, then skill/role/city dictionaries and date patterns) and are never uploaded; only the resulting profile is stored. No AI service or API key is involved.
 
 ## Project layout
 
@@ -118,8 +112,7 @@ agenticProj/
 │   ├── daily-scrape.yml       Daily scrape into Supabase
 │   └── pages.yml              Deploy the UI to GitHub Pages
 ├── supabase/
-│   ├── migrations/            Schema, RLS policies, match_jobs(), storage bucket, first applicant
-│   └── functions/parse-resume Edge Function: resume -> applicant profile via Claude
+│   └── migrations/            Schema, RLS policies, match_jobs(), save_my_profile(), first applicant
 ├── jobscraper/                Python package
 │   ├── __main__.py            Entry point for `python -m jobscraper`
 │   ├── pipeline.py            Applicants -> queries -> fetch -> normalize -> upsert
@@ -130,7 +123,7 @@ agenticProj/
 │   ├── sites.py               API endpoint constants
 │   ├── fetchers.py            HTTP (httpx) + browser (Playwright) helpers
 │   ├── web.py                 Local static server for the UI
-│   ├── static/                UI: index.html, app.js, style.css, config.js
+│   ├── static/                UI: index.html, app.js, resume_parser.js, style.css, config.js
 │   └── sources/               remote_boards/, company_boards/, aggregators/, browser/
 ├── requirements.txt
 └── README.md
