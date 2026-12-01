@@ -4,7 +4,7 @@ import { extractText, parseResume } from "./resume_parser.js";
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 const $ = (id) => document.getElementById(id);
-const state = { user: null, applicant: null, jobs: [], loadedArgs: null, skillFilter: null };
+const state = { user: null, applicant: null, jobs: [], loadedArgs: null, skillFilter: null, apps: new Map() };
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -64,7 +64,7 @@ async function showMatches() {
   const wanted = state.applicant.max_days_old == null ? "" : String(state.applicant.max_days_old);
   if (![...age.options].some((o) => o.value === wanted)) age.add(new Option(`Last ${wanted} days`, wanted), 0);
   age.value = wanted;
-  await loadJobs(true);
+  await Promise.all([loadApps(), loadJobs(true)]);
 }
 
 // ---------------------------------------------------------------- auth
@@ -149,7 +149,7 @@ $("signout-btn").addEventListener("click", async () => {
   if (state.user?.is_anonymous &&
       !confirm("Leaving guest mode loses access to this guest profile for good. Continue?")) return;
   await supabase.auth.signOut();
-  Object.assign(state, { user: null, applicant: null, jobs: [], loadedArgs: null, skillFilter: null });
+  Object.assign(state, { user: null, applicant: null, jobs: [], loadedArgs: null, skillFilter: null, apps: new Map() });
   routeOnce();
 });
 
@@ -401,11 +401,15 @@ function filtered() {
   const remote = $("f-remote").checked;
   const sort = $("f-sort").value;
   const skill = state.skillFilter;
+  const appFilter = $("f-apps").value;
 
   const out = state.jobs.filter((j) => {
     if (source && j.source.split(":")[0] !== source) return false;
     if (remote && !j.remote) return false;
     if (skill && !j.matched_skills.includes(skill)) return false;
+    const st = state.apps.get(j.id)?.status;
+    if (appFilter === "open" && (st === "applied" || st === "skipped")) return false;
+    if (!["open", "all"].includes(appFilter) && st !== appFilter) return false;
     if (q) {
       const hay = `${j.title} ${j.company} ${j.location} ${j.description_snippet} ${j.matched_skills.join(" ")}`;
       if (!hay.toLowerCase().includes(q)) return false;
@@ -437,7 +441,7 @@ function jobCard(j, maxScore) {
     : '<span class="muted small">None of your skills mentioned</span>';
 
   return `
-    <article class="job${j.eligible ? "" : " ineligible"}">
+    <article class="job${j.eligible ? "" : " ineligible"}${["applied", "skipped"].includes(state.apps.get(j.id)?.status) ? " done" : ""}">
       <div class="rank">${j.eligible ? `#${j.rank}` : "–"}<small>${j.eligible ? "rank" : "no match"}</small></div>
       <div>
         <a class="job-title" href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a>
@@ -445,6 +449,7 @@ function jobCard(j, maxScore) {
         <div class="chips">${skills}</div>
         ${j.description_snippet ? `<p class="desc clamp" title="Click to expand">${esc(j.description_snippet)}</p>` : ""}
         ${j.eligible ? "" : `<div class="reasons">Not a match: ${esc(j.reasons.join("; "))}</div>`}
+        ${applyRow(j)}
       </div>
       <div class="score">
         <div class="score-num s-${cls}">${j.score}</div>
@@ -453,6 +458,127 @@ function jobCard(j, maxScore) {
       </div>
     </article>`;
 }
+
+// ---------------------------------------------------------------- applying
+
+const DAILY_LIMIT = 15;
+const STATUS_LABEL = { queued: "In apply queue", needs_you: "Needs you", applied: "Applied", skipped: "Skipped" };
+// Greenhouse and Lever forms are standard, so the apply helper can fill them.
+const canAutofill = (j) =>
+  ["greenhouse", "lever"].includes(j.source) || /greenhouse\.io|jobs\.lever\.co/i.test(j.url || "");
+
+async function loadApps() {
+  const { data, error } = await supabase.from("applications").select("id, job_id, status, applied_at");
+  if (error) return setStatus(`Could not load applications: ${error.message}`, "error");
+  state.apps = new Map(data.filter((a) => a.job_id != null).map((a) => [a.job_id, a]));
+}
+
+function applyRow(j) {
+  const app = state.apps.get(j.id);
+  const hint = canAutofill(j) ? '<span class="muted small">Helper can fill this form</span>' : "";
+  if (!app) {
+    return `<div class="apply-row">
+      <button type="button" class="btn ghost small-btn" data-app-set="queued" data-job="${j.id}">＋ Queue to apply</button>
+      <button type="button" class="btn ghost small-btn" data-app-set="applied" data-job="${j.id}">Mark applied</button>
+      ${hint}</div>`;
+  }
+  const options = Object.entries(STATUS_LABEL)
+    .map(([v, l]) => `<option value="${v}"${v === app.status ? " selected" : ""}>${l}</option>`).join("");
+  return `<div class="apply-row">
+    <span class="st st-${app.status}">${STATUS_LABEL[app.status]}</span>
+    <select data-app-status data-job="${j.id}" aria-label="Application status">${options}<option value="">Remove</option></select>
+    ${app.status === "queued" ? hint : ""}</div>`;
+}
+
+async function setApp(jobId, status) {
+  const existing = state.apps.get(jobId);
+  const cols = "id, job_id, status, applied_at";
+  let res;
+  if (!status) {
+    res = await supabase.from("applications").delete().eq("id", existing.id);
+    if (!res.error) state.apps.delete(jobId);
+  } else if (existing) {
+    res = await supabase.from("applications").update({ status }).eq("id", existing.id).select(cols).single();
+  } else {
+    res = await supabase.from("applications").insert({ job_id: jobId, status }).select(cols).single();
+  }
+  if (res.error) setStatus(`Not saved: ${res.error.message}`, "error");
+  else if (res.data) state.apps.set(jobId, res.data);
+  render();
+}
+
+function renderApplySummary() {
+  const apps = [...state.apps.values()];
+  const count = (s) => apps.filter((a) => a.status === s).length;
+  const today = new Date().toDateString();
+  const appliedToday = apps.filter((a) => a.applied_at && new Date(a.applied_at).toDateString() === today).length;
+  $("apply-summary").innerHTML =
+    `<b>${count("queued")}</b> queued · <b>${count("needs_you")}</b> need you · <b>${count("applied")}</b> applied ` +
+    `(<b>${appliedToday}</b>/${DAILY_LIMIT} today)`;
+}
+
+// Form answers. The keys are what the helper looks for (jobscraper/apply.py).
+const ANSWER_FIELDS = [
+  ["first_name", "First name"], ["last_name", "Last name"],
+  ["email", "Email"], ["phone", "Phone (with country code)"],
+  ["location", "Current city"], ["country", "Country"],
+  ["linkedin", "LinkedIn URL"],
+  ["github", "GitHub URL"], ["website", "Website / portfolio"],
+  ["current_company", "Current company"], ["current_title", "Current job title"],
+  ["years_experience", "Years of experience"], ["notice_period", "Notice period / start date"],
+  ["current_salary", "Current salary (CTC)"], ["expected_salary", "Expected salary (CTC)"],
+  ["work_authorization", "Authorised to work? e.g. Yes (India)"], ["needs_sponsorship", "Need visa sponsorship? (Yes/No)"],
+  ["willing_to_relocate", "Willing to relocate? (Yes/No)"], ["willing_to_work_onsite", "OK with onsite/hybrid? (Yes/No)"],
+];
+
+function countryName(code) {
+  try { return code ? new Intl.DisplayNames(["en"], { type: "region" }).of(code.toUpperCase()) : ""; }
+  catch { return ""; }
+}
+
+function answerDefaults() {
+  const a = state.applicant;
+  const [first, ...rest] = (a.name || "").split(/\s+/).filter(Boolean);
+  return {
+    first_name: first || "", last_name: rest.join(" "),
+    email: state.user?.email || a.email || "",
+    location: a.locations?.[0]?.city || "",
+    country: countryName(a.locations?.[0]?.country_code) || a.locations?.[0]?.country || "",
+    years_experience: a.years_experience == null ? "" : String(Math.floor(a.years_experience)),
+  };
+}
+
+$("answers-btn").addEventListener("click", () => {
+  const saved = state.applicant.apply_answers || {};
+  const values = { ...answerDefaults(), ...saved };
+  $("answers-fields").innerHTML = ANSWER_FIELDS.map(([k, label]) => `
+    <label class="field"><span>${esc(label)}</span>
+      <input name="${k}" value="${esc(values[k] ?? "")}" maxlength="300"></label>`).join("");
+  $("answers-form").elements.custom.value =
+    (saved.custom || []).map((c) => `${c.match} = ${c.answer}`).join("\n");
+  $("answers-msg").textContent = "";
+  $("answers-dialog").showModal();
+});
+
+$("answers-form").addEventListener("submit", async (e) => {
+  if (e.submitter?.value !== "save") return; // Cancel closes the dialog
+  e.preventDefault();
+  const form = e.target;
+  const answers = {};
+  for (const [k] of ANSWER_FIELDS) {
+    const v = form.elements[k].value.trim();
+    if (v) answers[k] = v;
+  }
+  answers.custom = form.elements.custom.value.split("\n").map((line) => {
+    const i = line.indexOf("=");
+    return i > 0 ? { match: line.slice(0, i).trim().toLowerCase(), answer: line.slice(i + 1).trim() } : null;
+  }).filter((c) => c && c.match && c.answer).slice(0, 50);
+  const { error } = await supabase.from("applicant").update({ apply_answers: answers }).eq("user_id", state.user.id);
+  if (error) return ($("answers-msg").textContent = `Not saved: ${error.message}`);
+  state.applicant.apply_answers = answers;
+  $("answers-dialog").close();
+  setStatus("Answers saved ✓", "ok");
+});
 
 function render() {
   const shown = filtered();
@@ -470,9 +596,10 @@ function render() {
 
   const eligible = state.jobs.filter((j) => j.eligible).length;
   $("stats").textContent = `${eligible} jobs match your profile · showing ${shown.length}`;
+  renderApplySummary();
 }
 
-["f-search", "f-source", "f-remote", "f-sort"].forEach((id) => $(id).addEventListener("input", render));
+["f-search", "f-source", "f-remote", "f-sort", "f-apps"].forEach((id) => $(id).addEventListener("input", render));
 $("f-age").addEventListener("input", () => {
   loadJobs();
   // Remember the choice for next time (no re-rank needed, loadJobs already did it).
@@ -481,7 +608,16 @@ $("f-age").addEventListener("input", () => {
   supabase.from("applicant").update({ max_days_old }).eq("user_id", state.user.id).then(() => {});
 });
 $("f-all").addEventListener("input", () => loadJobs());
+$("jobs").addEventListener("change", (e) => {
+  const sel = e.target.closest("[data-app-status]");
+  if (sel) setApp(Number(sel.dataset.job), sel.value);
+});
 $("jobs").addEventListener("click", (e) => {
+  const set = e.target.closest("[data-app-set]");
+  if (set) {
+    set.disabled = true;
+    return setApp(Number(set.dataset.job), set.dataset.appSet);
+  }
   const skill = e.target.closest("[data-filter-skill]");
   if (skill) {
     state.skillFilter = state.skillFilter === skill.dataset.filterSkill ? null : skill.dataset.filterSkill;

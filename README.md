@@ -24,6 +24,8 @@ A daily scraper collects job postings from many job sites into Supabase, unfilte
 | `match_jobs(p_max_days, p_include_ineligible, p_limit)` | Scores postings for the signed-in user: sum of matched skill weights, and the reasons a job doesn't fit (title, seniority, years, score, location) | Signed-in users |
 | `ingest_jobs(jobs)` | Upsert used by the scraper; returns which postings are new | Scraper only |
 | `save_my_profile(profile)` | Saves the profile the browser parsed from a resume; user id and email come from the session, values are clamped | Signed-in users |
+| `applications` | Apply queue and history per user: job, status (`queued`, `needs_you`, `applied`, `skipped`), applied date. Title/company/url are copied from the posting so history survives pruning | Each user only their own rows; the apply helper (secret key) |
+| `applicant.apply_answers` | Answers for application forms: phone, links, notice period, salary, work authorisation, plus your own "question words = answer" lines | Owner only |
 
 Schema and policies: [supabase/migrations/](supabase/migrations/). The first applicant (the profile that used to live in `config/config.json`) is seeded with an email address and attaches to that account on its first sign-in.
 
@@ -96,6 +98,26 @@ python -m jobscraper.web                        # UI at http://localhost:8000
 
 The UI's Supabase URL and publishable key are in [jobscraper/static/config.js](jobscraper/static/config.js). Both are safe to publish.
 
+## Applying
+
+Each job card has **Queue to apply** and **Mark applied**; the status filter in the toolbar hides jobs you've already applied to or skipped. Fill in **Application answers** in the sidebar once.
+
+Then run the apply helper on your own computer:
+
+```sh
+python -m jobscraper.apply --resume path/to/resume.pdf     # add --email you@x.com if several people use the app
+python -m jobscraper.apply --resume ... --include-later    # also retry jobs marked "Needs you"
+```
+
+It opens each queued job in a visible Chromium window. On **Greenhouse** and **Lever** forms it attaches your resume and fills in what it can from your answers. Any other site is just opened for you. It **never clicks Submit**: you review the form, answer whatever it listed as "Answer these yourself", submit it, then type `a` (applied), `l` (later: marks it "Needs you"), `s` (skip) or `q` (quit). It stops at **15 applications a day**.
+
+What it leaves for you, on purpose:
+- Work authorisation and sponsorship questions, unless they are about your own country (from your city/country answers or the job's location). "Authorised to work in the US?" is never answered from an India answer.
+- Diversity questions (gender, race, veteran, disability), unless you add your own line for them.
+- "Select all that apply" lists, legal acknowledgements, CAPTCHAs and anything it couldn't match.
+
+The browser profile is kept in `~/.jobscraper-apply-browser`, so sign-ins (e.g. Workday accounts) persist between runs. LinkedIn is not automated: it prohibits it and can restrict accounts.
+
 ## Hosting
 
 - [.github/workflows/daily-scrape.yml](.github/workflows/daily-scrape.yml) runs the scraper every day at **07:00 IST**. Add `SUPABASE_URL`, `SUPABASE_SECRET_KEY` and any source keys under **Settings -> Secrets and variables -> Actions**. **Actions -> Daily job scrape -> Run workflow** runs it now.
@@ -123,6 +145,7 @@ agenticProj/
 │   ├── sites.py               API endpoint constants
 │   ├── fetchers.py            HTTP (httpx) + browser (Playwright) helpers
 │   ├── web.py                 Local static server for the UI
+│   ├── apply.py               Apply helper: fills queued Greenhouse/Lever forms for you to review
 │   ├── static/                UI: index.html, app.js, resume_parser.js, style.css, config.js
 │   └── sources/               remote_boards/, company_boards/, aggregators/, browser/
 ├── requirements.txt

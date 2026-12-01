@@ -269,3 +269,21 @@ dialog {
 dialog::backdrop { background: rgb(0 0 0 / .4); }
 .dialog-form { padding: 20px; }
 .dialog-form > p { margin: 4px 0 12px; }
+
+/* applying */
+.apply-panel { margin-top: 12px; }
+.apply-panel h3 { margin: 0 0 6px; }
+.cmd { display: block; font-size: 11px; padding: 6px 8px; border-radius: 6px; background: var(--bg);
+  border: 1px solid var(--border); overflow-wrap: anywhere; }
+.apply-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
+.apply-row select { font: inherit; font-size: 12px; padding: 4px 6px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+.st { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+.st-queued { background: var(--accent-soft); color: var(--accent); }
+.st-needs_you { color: var(--mid); border: 1px solid currentColor; }
+.st-applied { color: var(--good); border: 1px solid currentColor; }
+.st-skipped { color: var(--low); border: 1px solid currentColor; }
+.job.done { opacity: .75; }
+dialog.wide-dialog { width: min(640px, 94vw); }
+.answers-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+@media (max-width: 560px) { .answers-grid { grid-template-columns: 1fr; } }

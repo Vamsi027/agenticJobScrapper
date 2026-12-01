@@ -144,7 +144,17 @@
 
         <div class="row panel-actions">
           <button id="replace-btn" class="btn ghost small-btn">Replace resume</button>
+          <button id="answers-btn" class="btn ghost small-btn">Application answers</button>
         </div>
+      </section>
+
+      <section class="panel apply-panel">
+        <h3>Applying</h3>
+        <p id="apply-summary" class="small"></p>
+        <p class="muted small">Queue jobs, then run the apply helper on your computer: it opens each one,
+          fills the form from your resume and <b>Application answers</b>, and waits for you to review and
+          click Submit. Up to 15 a day.</p>
+        <code class="cmd">python -m jobscraper.apply --resume path/to/resume.pdf</code>
       </section>
     </aside>
 
@@ -165,6 +175,13 @@
         </select>
         <select id="f-source" aria-label="Source"><option value="">All sources</option></select>
         <label class="check"><input id="f-remote" type="checkbox"> Remote</label>
+        <select id="f-apps" aria-label="Application status">
+          <option value="open">Not applied yet</option>
+          <option value="queued">Apply queue</option>
+          <option value="needs_you">Needs you</option>
+          <option value="applied">Applied</option>
+          <option value="all">All jobs</option>
+        </select>
         <label class="check"><input id="f-all" type="checkbox"> Include non-matches</label>
       </div>
       <div id="active-skill" class="active-skill" hidden></div>
@@ -185,6 +202,25 @@
       <p id="password-msg" class="small warn-text" role="status"></p>
       <div class="row">
         <button class="btn" value="save">Save password</button>
+        <button class="btn ghost" value="cancel" formnovalidate>Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Answers the apply helper types into application forms -->
+  <dialog id="answers-dialog" class="wide-dialog">
+    <form id="answers-form" method="dialog" class="dialog-form">
+      <h2>Application answers</h2>
+      <p class="muted small">The apply helper fills these into application forms. It never submits: you
+        review every form first. Leave anything blank to answer it yourself on the form.</p>
+      <div id="answers-fields" class="answers-grid"></div>
+      <label class="field">
+        <span>Other questions <em class="muted">one per line: <code>words in the question = answer</code></em></span>
+        <textarea name="custom" rows="4" placeholder="how did you hear = LinkedIn&#10;gender = Prefer not to say"></textarea>
+      </label>
+      <p id="answers-msg" class="small warn-text" role="status"></p>
+      <div class="row">
+        <button class="btn" value="save">Save answers</button>
         <button class="btn ghost" value="cancel" formnovalidate>Cancel</button>
       </div>
     </form>
